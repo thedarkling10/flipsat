@@ -298,8 +298,9 @@ At intermediate $k$, FP16 hits its critical bit more often and fails first. At l
 the two break in different ways. FP32's exploded weights produce invalid outputs (66\%
 of predictions are NaN/Inf at $k=200$), which drags accuracy towards zero, whereas FP16
 collapses onto one or a few classes and levels off near the size of a single class,
-about 11\%. At equal BER, FP32 takes twice as many flips and so roughly twice the
-expected damage, which fits with it staying below FP16 at every rate.
+about 11\%. At equal BER, FP32 takes twice as many flips, each with a higher expected cost, so its
+expected damage is about 2.6 times that of FP16. That fits with it staying below FP16 at
+every rate.
 
 \textbf{Triage decisions (H4, exploratory).} At $k=200$, the corrupted models send keep
 images to discard in 82.0\% (FP32), 28.1\% (FP16) and 4.5\% (INT8) of cases. The clean
@@ -346,7 +347,9 @@ both float formats. Table~\ref{tab:mit} gives the numbers at $k=200$.
 
 \begin{table}[t]
 \centering\small
-\caption{Paired effect of the range check at $k=200$ (50 trials, CPU).}
+\caption{Paired effect of the range check at $k=200$ (50 trials, CPU). Without the
+check, FP32 values differ slightly from the GPU run of experiment A (see Device
+dependence).}
 \label{tab:mit}
 \begin{tabular}{@{}lccc@{}}
 \toprule
@@ -354,7 +357,7 @@ both float formats. Table~\ref{tab:mit} gives the numbers at $k=200$.
 \midrule
 Accuracy without & 4.8\% & 11.3\% & 90.6\%\\
 Accuracy with check & 93.2\% & 93.3\% & 90.6\%\\
-Gain (95\% CI), pp & 88.4 (84.2--91.1) & 82.1 (80.9--83.2) & 0.0\\
+Gain (95\% CI), pp & 88.4 (84.2--91.1) & 82.1 (80.9--83.2) & 0.03\\
 Missed-keep without & 86.2\% & 28.1\% & 4.5\%\\
 Missed-keep with check & 3.0\% & 3.0\% & 4.5\%\\
 Critical failures with & 0\% & 0\% & 2\%\\
@@ -362,9 +365,10 @@ Critical failures with & 0\% & 0\% & 2\%\\
 \end{tabular}
 \end{table}
 
-With the check, FP32 and FP16 at $k=200$ end up more accurate than INT8. A protected
-float weight can only end up zeroed. An INT8 weight can still land anywhere inside its
-range, and the check has no way to spot that. In experiment C, the drop from the
+With the check, FP32 and FP16 at $k=200$ end up more accurate than INT8. A float flip
+either changes a weight only slightly or makes it huge, and the check zeroes the huge
+ones. An INT8 flip can move a weight anywhere inside its range, and the check has no way
+to spot that. In experiment C, the drop from the
 critical bit goes from 39.6 to 0.0~pp in FP32 and from 29.1 to 0.05~pp in FP16, which
 supports H5b. All of this costs one comparison per weight at load time, plus five stored
 bounds.
@@ -436,7 +440,7 @@ Next on the list: orbit-specific error rates, activation faults, pruned models,
 Sentinel-1 data for maritime monitoring, and tests on flight-representative hardware.
 
 \textbf{Code and data.} The code, the frozen split, all per-trial results, the
-preregistration and its deviations are at \url{https://github.com/TODO/flipsat}.
+preregistration and its deviations are at \url{https://github.com/thedarkling10/flipsat}.
 
 \small
 \begin{thebibliography}{10}\itemsep0pt
