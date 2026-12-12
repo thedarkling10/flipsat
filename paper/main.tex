@@ -277,17 +277,23 @@ formats; no INT8 bit causes a measurable drop.}
 \label{fig:bits}
 \end{figure*}
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \centering
-\includegraphics[width=0.85\columnwidth]{figures/fig4_triage.png}
+\begin{minipage}[c]{0.4\textwidth}
+\centering
+\includegraphics[width=\linewidth]{figures/fig4_triage.png}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.55\textwidth}
 \caption{Triage outcome in experiment A: share of \emph{keep} images (Highway,
-Industrial, Residential, River, SeaLake) wrongly sent to \emph{discard}.}
+Industrial, Residential, River, SeaLake) wrongly sent to \emph{discard}. The clean
+models send 2.9\% (FP32, FP16) and 3.1\% (INT8) of keep images to discard.}
 \label{fig:triage}
-\end{figure}
+\end{minipage}
+\end{figure*}
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=0.95\textwidth]{figures/fig6_demo.png}
+\includegraphics[width=0.9\textwidth]{figures/fig6_demo.png}
 \caption{Illustration on ten test patches (one per class). Top: clean FP32 model.
 Middle: the same model after a single flip of bit 30 in one weight (test accuracy drops
 from 94\% to 0\%; ``invalid'' marks NaN/Inf outputs). Bottom: the same flip with the
@@ -297,7 +303,7 @@ range check (accuracy back to 94\%). Green: correct; red: wrong.}
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=0.85\textwidth]{figures/fig5_mitigation.png}
+\includegraphics[width=0.8\textwidth]{figures/fig5_mitigation.png}
 \caption{Range check at weight-load time, evaluated on the same fault patterns (paired,
 CPU). Solid: with the check (95\% CI); dotted: without. Left: accuracy. Right: share of
 keep images sent to discard.}
