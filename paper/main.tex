@@ -1,0 +1,471 @@
+\documentclass[10pt,twocolumn,a4paper]{article}
+\usepackage[margin=1.8cm,columnsep=0.6cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage[hidelinks]{hyperref}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{0pt}
+
+\title{\vspace{-1.2cm}\textbf{Which Bit Breaks an On-Board Sentinel-2 Classifier?\\
+Weight Bit-Flips in FP32, FP16 and INT8, and a One-Comparison Fix}}
+\author{Alexandra Cioiu\\
+\small Faculty of Mathematics and Computer Science, University of Bucharest\\
+\small ROSPIN Satellite Data Processing Masterclass, Scientific Research track}
+\date{\vspace{-0.6cm}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Small Earth-observation satellites increasingly run neural networks on board to decide
+which images are worth downlinking, because downlink windows are short and bandwidth is
+limited. Radiation, however, can flip bits in the memory that holds the network weights.
+On real Sentinel-2 imagery (EuroSAT), we measure how random weight bit-flips affect the
+accuracy and the keep/discard decisions of a small on-board classifier stored in FP32,
+FP16 or INT8, under a preregistered protocol of 3,930 fault-injection trials plus 2,880
+paired mitigation trials. INT8 is the most robust format: no single flip at any bit
+position causes measurable damage. In FP32 and FP16, the most significant exponent bit
+causes 100\% and 99.9\% of the damage. Averaging over bit positions gives an expected
+accuracy loss per random flip of 2.39~pp (FP32) and 1.82~pp (FP16). This explains why the
+two float formats cross over as the number of flips grows, so a strict
+FP32~$>$~FP16~$>$~INT8 ordering is not supported. A range check at weight-load time (zero
+any weight larger than the tensor's clean maximum) restores FP32 accuracy from 4.8\% to
+93.2\% at 200 flips. It also cuts the share of important images wrongly discarded from
+86\% to 3\%. Finally, we observe that the same FP32 faults cost 76.6~pp per flip on a GPU
+but 39.6~pp on a CPU, which independently confirms recent reports that fault campaigns
+depend on the inference hardware; the range check removes this dependence.
+\end{abstract}
+
+\section{Introduction}
+On-board machine learning is already used to filter EO data before downlink, for example
+for cloud screening on $\Phi$-Sat-1~\cite{giuffrida2022}. Downlink windows are short, so
+the on-board model decides what reaches the ground. For border, maritime and crisis
+monitoring, a wrong \emph{discard} decision means a lost observation.
+
+Small satellites increasingly use commercial, non-radiation-hardened hardware. On such
+hardware, a single-event upset (SEU) can flip a bit in the memory that stores the
+network. Lange et al.~\cite{lange2024} surveyed 63 on-board ML papers and found that
+robustness to radiation is rarely evaluated. They also showed that bit-flips can harm
+FP32 cloud-detection models. Deployed models, however, are usually compressed to FP16 or
+INT8. Gutiérrez-Zaballa et al.~\cite{gutierrez2024} compared FP32, INT8 and pruned
+networks under SEUs, but on driving scenes. Shehayib et al.~\cite{shehayib2026} compared
+formats on Mars orbital imagery. To our knowledge, no study compares the three common
+storage formats under one fault protocol on Earth-observation data.
+
+\textbf{Research question.} \emph{On EuroSAT (Sentinel-2), how do random bit-flips in
+the stored weights change the accuracy and the decisions of a small on-board classifier
+stored as FP32, FP16 or INT8, compared with the clean model?} We extend existing
+fault-injection studies to on-board EO triage, with four contributions:
+\begin{enumerate}\itemsep0pt
+\item A preregistered comparison of FP32, FP16 and INT8 on Sentinel-2 data, at equal
+numbers of flips and at equal bit-error rates. It reports decision-level outcomes for
+triage, not only accuracy.
+\item A per-bit decomposition. It turns the known dominance of the top exponent
+bit~\cite{li2017,reagen2018} into an expected loss per random flip, which explains why
+FP32 and FP16 cross over.
+\item A paired validation of a range check at weight-load time. The check costs one
+comparison per weight and was derived from the mechanism in contribution 2. It removes
+almost all of the damage in both float formats.
+\item An independent confirmation that FP32 fault outcomes depend on the inference
+device~\cite{shehayib2026}, and the observation that the range check removes this
+dependence.
+\end{enumerate}
+
+\section{Related work}
+\textbf{Fault injection in DNNs.} Studies of DNN error propagation report that flips in
+high-order exponent bits of floating-point values cause most failures, while mantissa
+flips are mostly benign~\cite{li2017,reagen2018}. Lange et al.~\cite{lange2024} brought
+this question to on-board EO with FP32 U-Nets for cloud detection. Gutiérrez-Zaballa et
+al.~\cite{gutierrez2024} compared FP32 models with quantized and pruned ones and found the
+compressed models more robust, but on automotive rather than satellite data.
+
+The closest work to ours is Shehayib et al.~\cite{shehayib2026}, who inject weight faults
+into two well-known networks, MobileNetV2 and ResNet-18, trained on Mars orbital imagery
+(HiRISE). They compare CPU, GPU and NPU back-ends and show that the Winograd convolution
+kernels selected by TensorRT roughly double the rate of severe FP32 faults on a GPU
+compared with a CPU for ResNet-18. The authors measure the problem, but they do not
+propose or test a solution to it.
+
+\textbf{Range-based protection.} A neural network holds two kinds of values: weights,
+stored permanently, and activations, computed for each input. Ranger~\cite{chen2021} and
+activation range supervision~\cite{geissler2021} clip out-of-range \emph{activations} to
+known bounds. Weight reconstruction~\cite{li2020} constrains \emph{weights} to defend
+against adversarial bit-flip attacks. The idea of bounding values is therefore not new,
+and we do not claim the range check as a new method. Our contribution is to derive it
+from the measured mechanism, to validate it on paired faults for EO triage, and to show
+its effect on device dependence.
+
+\section{Satellite data}\label{sec:data}
+We use EuroSAT RGB~\cite{helber2019}, a dataset built from Copernicus Sentinel-2
+Level-1C imagery: 27,000 patches of 64$\times$64 pixels at 10~m ground sampling distance
+(the red, green and blue bands), covering 34 European countries and 10 land-cover classes
+(Fig.~\ref{fig:data}). We chose EuroSAT for two reasons: it is small enough for thousands
+of fault-injection trials, and its classes map naturally onto a triage decision. We
+therefore fixed five classes in advance as \emph{keep}, i.e.\ scenes relevant to border,
+maritime and infrastructure monitoring (Highway, Industrial, Residential, River,
+SeaLake), and the other five as \emph{discard}.
+
+The data were split with stratification into 70\% train, 15\% validation and 15\% test
+(seed 42), and the split was frozen before any experiment. Per-channel normalization
+statistics come from the training split only. The validation split is used only to choose
+the best training epoch, and all numbers are reported on the 4,050-image test split.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig0_eurosat.png}
+\caption{One Sentinel-2 test patch per EuroSAT class. Green frames mark the classes
+fixed in advance as \emph{keep} for the triage metric.}
+\label{fig:data}
+\end{figure}
+
+\section{Model}
+The classifier is a small CNN with 98,970 parameters, small enough for an on-board
+processor. Four 3$\times$3 convolution blocks (16, 32, 64 and 128 channels, each with
+BatchNorm and ReLU, max-pooling after the first three) feed a global average pool and a
+single linear layer. We trained it once, in FP32, with AdamW and a one-cycle schedule
+peaking at a learning rate of $2\times10^{-3}$, for 20 epochs, using random flips and
+90$^\circ$ rotations as augmentation. We kept the epoch with the best validation
+accuracy. On the test set it reaches 94.07\%.
+
+\section{Method}
+\textbf{Storage formats.} Every format starts from that one checkpoint. FP32 is plain
+IEEE-754 single precision, and FP16 is a straight half-precision cast. INT8 uses
+symmetric per-tensor quantization: we store $q=\mathrm{round}(w/s)$ in two's complement,
+with $s=\max|w|/127$. Whatever the storage format, inference runs in FP32 after
+decoding, so the only thing being tested is corruption of the \emph{weight memory}.
+Clean accuracies barely differ: 94.07\% for FP32, 94.12\% for FP16 and 93.88\% for INT8.
+
+\textbf{Fault model.} Faults can land anywhere in the five convolution and linear
+kernels, 98,480 values in total. That is 3.15\,M bits in FP32, 1.58\,M in FP16 and
+0.79\,M in INT8. We leave biases and BatchNorm parameters alone, since they make up less
+than 1\% of the model. A flip XORs one bit of a stored word. Bits are drawn uniformly
+over the eligible memory, and no bit is hit twice in the same trial. Each trial starts
+again from the clean weights and gets its own random generator, seeded by (seed,
+experiment, format, grid point, trial), so any single trial can be replayed exactly.
+
+We ran three experiments:
+\begin{itemize}\itemsep0pt
+\item \textbf{(A) Equal number of flips:} $k\in\{1,2,5,10,20,50,100,200\}$, 50 trials
+each.
+\item \textbf{(B) Equal bit-error rate:} seven BER values from $10^{-7}$ to $10^{-4}$,
+50 trials each. The number of flips in a trial is drawn from
+$\mathrm{Binomial}(\text{bits},\text{BER})$, so at the same BER FP32 takes twice as many
+flips as FP16 and four times as many as INT8.
+\item \textbf{(C) Bit position:} one flip at a fixed position, repeated for all 56 bit
+positions across the three formats, 30 trials each.
+\end{itemize}
+
+\textbf{Range check (mitigation).} At load time, any decoded weight that is NaN, infinite
+or larger in magnitude than the clean maximum of its tensor, $|w| >
+\max|w_{\text{clean}}|$, is set to zero. The five bounds are stored separately. We assume
+they are protected, for instance by keeping three copies, which is cheap for five
+numbers. In experiments A and C every fault pattern is scored twice, with and without
+the check, so the comparison is paired.
+
+\textbf{Metrics.} Each trial records accuracy and macro-F1, along with the share of
+predictions that changed relative to the clean model of the same format. We count
+invalid outputs (NaN or Inf logits, scored as errors) and flag a trial as a critical
+failure when its accuracy falls below 50\%. For triage, the \emph{missed-keep} rate is
+the share of keep images (Section~\ref{sec:data}) sent to discard.
+
+\textbf{Statistics and preregistration.} We preregistered H1--H4, the metrics and the
+decision rules on 7 December 2026, before injecting a single fault. H5, the range check,
+came a day later: after the H1--H4 results were in, but before any mitigation code ran.
+
+Means are reported with 95\% percentile-bootstrap intervals (2,000 resamples). A grid
+point counts as \emph{informative} if at least one format loses more than 1~pp there. We
+call a pairwise ordering \emph{supported} when the interval of the difference excludes
+zero in the predicted direction at a majority of informative points, and
+\emph{contradicted} when it does so the other way round. Anything else is
+\emph{inconclusive}. If a hypothesis involves several pairs, every one of them has to be
+supported.
+
+Deviations from the plan are logged with dates in the repository. The two that matter
+are retraining on a GPU, done before any result existed, and a speed-up that restarts the
+forward pass at the first corrupted layer. We checked that the speed-up gives
+numerically identical results to a full pass.
+
+Experiments A--C ran on an NVIDIA T4 GPU in Google Colab. The paired mitigation run
+used a CPU (Intel i7-13650HX).
+
+\section{Results}
+Table~\ref{tab:verdicts} lists the preregistered verdicts.
+
+\begin{table}[t]
+\centering\small
+\caption{Preregistered hypotheses and verdicts. ``x/y'': points where the 95\% CI
+excludes zero in the predicted direction, out of informative points.}
+\label{tab:verdicts}
+\begin{tabular}{@{}p{3.6cm}p{3.9cm}@{}}
+\toprule
+Hypothesis & Verdict (evidence)\\
+\midrule
+H1: equal $k$, damage FP32 $>$ FP16 $>$ INT8 & \textbf{Inconclusive}. FP16 $>$ INT8
+supported (6/8); FP32 vs FP16 1/8 each way\\
+H2: equal BER, same order & \textbf{Inconclusive}. FP16 $>$ INT8 supported (4/6); FP32
+$>$ FP16 3/6, never reversed\\
+H3: top exponent bit dominates (floats) & \textbf{Supported}. 100\% (FP32), 99.9\%
+(FP16) of total drop\\
+H3: INT8 damage grows with bit significance & \textbf{Not observed}. Max.\ drop
+0.03~pp at any bit\\
+H4: triage follows accuracy (exploratory) & At $k{=}200$: FP32 82\%, FP16 28\%, INT8
+4.5\% missed-keep (clean 2.9\%)\\
+H5a: range check raises accuracy & \textbf{Supported}. FP32 and FP16, 7/8 each\\
+H5b: critical bit becomes harmless & \textbf{Supported}. FP32 39.6$\to$0.0, FP16
+29.1$\to$0.05~pp\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/fig1_acc_vs_k.png}
+\caption{Experiment A (equal number of flips, 50 trials per point). Left: mean test
+accuracy with 95\% CI (solid) and 5th percentile (dashed). Right: share of predictions
+that differ from the clean model of the same format.}
+\label{fig:k}
+\end{figure*}
+
+\textbf{Equal number of flips (H1).} INT8 hardly notices. Up to $k=50$ its mean accuracy
+is 93.8\%, against 93.9\% clean, and it still holds 90.6\% at $k=200$
+(Fig.~\ref{fig:k}). The float formats fall off fast. One flip is usually harmless, but
+not always: at $k=1$ the 5th-percentile accuracy is 17.5\% for FP32 and 52.1\% for
+FP16, so roughly one trial in twenty goes badly wrong. By our rule, FP16 is reliably
+worse than INT8 (6 of 8 points).
+
+FP32 versus FP16 is messier, because the two curves cross. FP16 is worse by 23.5~pp at
+$k=20$ (CI 7.9--38.4), while FP32 is worse by 8.0~pp at $k=200$ (CI 6.6--9.3). At the
+other six points the difference is not significant. H1 as a whole is therefore
+inconclusive, and the bit-position results below show why.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/fig2_acc_vs_ber.png}
+\caption{Experiment B (equal bit-error rate). Each format receives a number of flips
+proportional to its storage size.}
+\label{fig:ber}
+\end{figure*}
+
+\textbf{Equal bit-error rate (H2).} At the same BER, FP32 gets twice as many flips as
+FP16. Its mean accuracy sits below FP16 at every informative rate, yet the gap is
+significant at only 3 of 6 rates: $-24.2$, $-22.0$ and $-9.3$~pp at $10^{-5}$,
+$3\times10^{-5}$ and $10^{-4}$ (Fig.~\ref{fig:ber}). Three out of six is not a majority,
+so H2 is inconclusive too.
+
+Against INT8 the gap is large, $-52.9$~pp at $10^{-5}$ and $-88.1$~pp at $10^{-4}$, and
+INT8 stays at its clean accuracy all the way up to $3\times10^{-5}$. The preregistered
+wording of H2 said this gap would be \emph{larger} than at equal $k$. Its rule only tests
+the ordering, though, so we describe the gap size without treating it as tested.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.9\textwidth]{figures/fig3_bit_position.png}
+\caption{Experiment C: mean accuracy drop caused by one flip at each bit position (30
+trials per position, GPU). Only the most significant exponent bit matters in the float
+formats; no INT8 bit causes a measurable drop.}
+\label{fig:bits}
+\end{figure*}
+
+\textbf{Which bit breaks the model (H3).} Nearly all of the damage comes from one bit
+(Fig.~\ref{fig:bits}).
+
+In FP32 it is bit 30, the top exponent bit, which accounts for 100\% of the total drop.
+Flipping it multiplies any weight with $|w|<2$ by $2^{128}$, so 0.12 turns into
+$4.1\times10^{37}$. One such flip costs 76.6~pp of accuracy on average. In 93\% of those
+trials the model ends up a critical failure, and on average 19\% of its predictions come
+out as NaN or Inf.
+
+FP16's weak spot is bit 14, with 99.9\% of the drop. Flipping it multiplies a weight by
+$2^{16}$ (0.12 becomes 7,864) and costs 29.1~pp on average. That average hides a split:
+40\% of these flips are critical, but the median accuracy stays at 93.5\%.
+
+We could not find a weak spot in INT8 at all. A flip only moves $q$ within the code
+range, so $|w|$ never gets past roughly $\max|w|$, and no bit position costs more than
+0.03~pp. We had preregistered that INT8 damage would grow with bit significance. That
+did not show up, simply because the damage is too small to measure.
+
+Since bits are sampled uniformly, averaging the drop over all positions gives the
+expected cost of one random flip: 76.6/32 $=$ \textbf{2.39~pp} for FP32, 29.1/16 $=$
+\textbf{1.82~pp} for FP16, and about zero for INT8. A random FP32 flip lands on the
+critical bit only once in 32 tries, but when it does, the model is usually finished.
+FP16's critical bit gets hit twice as often and is fatal less often. The expected damage
+comes out similar, which is why the FP32--FP16 comparison at equal $k$ was inconclusive.
+At intermediate $k$, FP16 hits its critical bit more often and fails first. At large $k$
+the two break in different ways. FP32's exploded weights produce invalid outputs (66\%
+of predictions are NaN/Inf at $k=200$), which drags accuracy towards zero, whereas FP16
+collapses onto one or a few classes and levels off near the size of a single class,
+about 11\%. At equal BER, FP32 takes twice as many flips and so roughly twice the
+expected damage, which fits with it staying below FP16 at every rate.
+
+\textbf{Triage decisions (H4, exploratory).} At $k=200$, the corrupted models send keep
+images to discard in 82.0\% (FP32), 28.1\% (FP16) and 4.5\% (INT8) of cases. The clean
+model does that 2.9\% of the time. Here the ordering matches accuracy
+(Fig.~\ref{fig:triage}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\columnwidth]{figures/fig4_triage.png}
+\caption{Triage outcome in experiment A: share of \emph{keep} images (Highway,
+Industrial, Residential, River, SeaLake) wrongly sent to \emph{discard}.}
+\label{fig:triage}
+\end{figure}
+
+The FP16 curve is not monotonic, though: its missed-keep rate is 38\% at $k=50$ and 28\%
+at $k=100$. Once a corrupted model collapses onto one class, what happens to keep images
+depends on whether that class happens to be a keep class. Accuracy alone will not tell you
+what the decisions look like.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/fig5_mitigation.png}
+\caption{Range check at weight-load time, evaluated on the same fault patterns (paired,
+CPU). Solid: with the check (95\% CI); dotted: without. Left: accuracy. Right: share of
+keep images sent to discard.}
+\label{fig:mit}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/fig6_demo.png}
+\caption{Illustration on ten test patches (one per class). Top: clean FP32 model.
+Middle: the same model after a single flip of bit 30 in one weight (test accuracy drops
+from 94\% to 0\%; ``invalid'' marks NaN/Inf outputs). Bottom: the same flip with the
+range check (accuracy back to 94\%). Green: correct; red: wrong.}
+\label{fig:demo}
+\end{figure*}
+
+\textbf{Range check (H5).} If the damage comes from weights that suddenly become huge,
+checking them against the clean maximum should stop it. Fig.~\ref{fig:demo} shows one
+case: a flip that wipes out the model, completely neutralized by the check. Across the
+paired runs (Fig.~\ref{fig:mit}), the gain is significant at 7 of 8 informative $k$ for
+both float formats. Table~\ref{tab:mit} gives the numbers at $k=200$.
+
+\begin{table}[t]
+\centering\small
+\caption{Paired effect of the range check at $k=200$ (50 trials, CPU).}
+\label{tab:mit}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & FP32 & FP16 & INT8\\
+\midrule
+Accuracy without & 4.8\% & 11.3\% & 90.6\%\\
+Accuracy with check & 93.2\% & 93.3\% & 90.6\%\\
+Gain (95\% CI), pp & 88.4 (84.2--91.1) & 82.1 (80.9--83.2) & 0.0\\
+Missed-keep without & 86.2\% & 28.1\% & 4.5\%\\
+Missed-keep with check & 3.0\% & 3.0\% & 4.5\%\\
+Critical failures with & 0\% & 0\% & 2\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With the check, FP32 and FP16 at $k=200$ end up more accurate than INT8. A protected
+float weight can only end up zeroed. An INT8 weight can still land anywhere inside its
+range, and the check has no way to spot that. In experiment C, the drop from the
+critical bit goes from 39.6 to 0.0~pp in FP32 and from 29.1 to 0.05~pp in FP16, which
+supports H5b. All of this costs one comparison per weight at load time, plus five stored
+bounds.
+
+\textbf{Device dependence.} The mitigation run replayed exactly the same fault patterns
+as the GPU run, this time on a CPU. FP16 trials matched in 100\% of cases and INT8 trials
+in 99.6--99.8\%. FP32 did not: only 68.8\% of trials matched in experiment A, and 97.5\%
+in experiment C.
+
+The mismatches all involve weights around $10^{37}$. A bit-30 flip costs 76.6~pp on the
+GPU but 39.6~pp on the CPU, and critical failures drop from 93\% to 47\%. The share of
+NaN/Inf predictions stays at 19\% on both. Our fast evaluation path is not to blame: on
+the CPU it matches a full forward pass in 30 of 30 of these trials.
+
+Shehayib et al.~\cite{shehayib2026} see the same effect and put the GPU excess down to
+fast convolution algorithms (Winograd). These mix inputs linearly, so the rounding error
+of one enormous weight leaks into outputs that should not depend on it. We did not test
+that mechanism ourselves. What we can say is that with the range check, no exploded
+weight ever reaches the arithmetic. There is nothing left for the hardware to amplify,
+and both devices give the same results.
+
+\section{Discussion}
+A few things follow for anyone building an on-board EO classifier.
+
+\textbf{Unprotected float weights are fragile.} In FP32, one upset among roughly three
+million bits can wreck the model. The average cost is 2.4~pp per flip for FP32 (1.2~pp on
+our CPU) and 1.8~pp for FP16. Without extra protection, INT8 is the safe choice.
+
+\textbf{A cheap check changes that.} The weakness sits in a single bit, so one
+comparison per weight is enough to remove it. With the check in place, both float
+formats are at least as robust as INT8, and designers can pick a format for its accuracy
+or for what their hardware supports rather than out of fear of radiation.
+
+\textbf{Test on what flies.} The same FP32 faults are about half as severe on a CPU as
+on a GPU, so robustness numbers from a development GPU will not automatically hold on flight
+hardware. Shehayib et al.~\cite{shehayib2026} found the same. Stopping exploded values
+before they reach the arithmetic gets around the problem.
+
+Decision-level metrics matter as well. Two broken models with similar accuracy can throw
+away very different shares of important images, depending on which class they collapse
+onto.
+
+\section{Limitations}
+This is a software simulation, not a radiation test. Our faults are uniform, independent
+single-bit flips, while real orbits bring location-specific rates (the South Atlantic
+Anomaly, for one) and multi-bit upsets. We also corrupt only the weights and treat
+activations, code and the five range bounds as safe.
+
+The model side is narrow too. We use one small CNN, trained once, and we did not fold
+BatchNorm into the convolutions the way a deployed model usually would. Three quarters
+of the weights sit in the last convolution, so most random flips end up probing that one
+layer.
+
+The preregistered H1 also mentioned the 5th percentile and the critical-failure rate, but
+its decision rule uses only the mean, so we report those two descriptively. EuroSAT
+classification stands in for real on-board triage, and the keep/discard split is our own
+choice, even though we fixed it in advance. Pruning, planned as an optional ablation,
+did not fit into the time we had.
+
+\section{Conclusion}
+On real Sentinel-2 data, storing a small on-board classifier in INT8 makes it
+essentially immune to random weight bit-flips. FP32 and FP16 both fail through a single
+exponent bit and carry similar expected damage per flip, so neither is reliably safer
+than the other. A range check at load time removes almost all of that damage. It also
+keeps the triage decisions at their clean level and makes the outcome independent of the
+inference hardware.
+
+Next on the list: orbit-specific error rates, activation faults, pruned models,
+Sentinel-1 data for maritime monitoring, and tests on flight-representative hardware.
+
+\textbf{Code and data.} The code, the frozen split, all per-trial results, the
+preregistration and its deviations are at \url{https://github.com/TODO/flipsat}.
+
+\small
+\begin{thebibliography}{10}\itemsep0pt
+\bibitem{chen2021} Z.~Chen, G.~Li, K.~Pattabiraman. A low-cost fault corrector for deep
+neural networks through range restriction. \emph{IEEE/IFIP DSN}, 2021.
+\bibitem{geissler2021} F.~Geissler et al. Towards a safety case for hardware fault
+tolerance in convolutional neural networks using activation range supervision.
+\emph{AISafety Workshop at IJCAI}, 2021. arXiv:2108.07019.
+\bibitem{giuffrida2022} G.~Giuffrida et al. The $\Phi$-Sat-1 mission: the first on-board
+deep neural network demonstrator for satellite Earth observation. \emph{IEEE Trans.\
+Geosci.\ Remote Sens.}, 60, 2022.
+\bibitem{gutierrez2024} J.~Gutiérrez-Zaballa, K.~Basterretxea, J.~Echanobe. Evaluating
+single event upsets in deep neural networks for semantic segmentation: an embedded system
+perspective. arXiv:2412.03630, 2024.
+\bibitem{helber2019} P.~Helber, B.~Bischke, A.~Dengel, D.~Borth. EuroSAT: a novel dataset
+and deep learning benchmark for land use and land cover classification. \emph{IEEE
+J.\ Sel.\ Topics Appl.\ Earth Observ.\ Remote Sens.}, 12(7):2217--2226, 2019.
+\bibitem{lange2024} K.~Lange et al. Machine learning in space: surveying the robustness
+of on-board ML models to radiation. \emph{IEEE Space Computing Conference}, 2024.
+arXiv:2405.02642.
+\bibitem{li2017} G.~Li et al. Understanding error propagation in deep learning neural
+network (DNN) accelerators and applications. \emph{SC}, 2017.
+\bibitem{li2020} J.~Li et al. Defending bit-flip attack through DNN weight
+reconstruction. \emph{DAC}, 2020.
+\bibitem{reagen2018} B.~Reagen et al. Ares: a framework for quantifying the resilience
+of deep neural networks. \emph{DAC}, 2018.
+\bibitem{shehayib2026} R.~Shehayib, X.~Mu, P.~Kogge. Bit flips in edge AI: effects of
+quantization, kernels, and accelerators on neural network fault behavior.
+arXiv:2612.09186, 2026.
+\end{thebibliography}
+
+\end{document}

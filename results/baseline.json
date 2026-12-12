@@ -1,0 +1,10 @@
+{
+  "best_val_acc": 0.9365432098765432,
+  "test_acc": 0.9407407407407408,
+  "epochs": 20,
+  "params": {
+    "total": 98970,
+    "eligible": 98480
+  },
+  "device": "cuda"
+}

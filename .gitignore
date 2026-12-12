@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+data/
+.ipynb_checkpoints/
+
+# local notes and build artifacts
+docs/
+paper/EXPLICATII_articol.md
+paper/TEXT_articol_cu_corecturi.md
+paper/*.zip
+results/*_quick.*
+results/mitigation_log.txt
