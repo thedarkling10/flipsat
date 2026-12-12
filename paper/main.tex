@@ -9,9 +9,16 @@
 \usepackage{caption}
 \captionsetup{font=small,labelfont=bf}
 \setlength{\parskip}{0pt}
+\hypersetup{pdftitle={Which Bit Breaks an On-Board Sentinel-2 Classifier?},pdfauthor={Alexandra Cioiu}}
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\dbltopfraction}{0.85}
+\renewcommand{\textfraction}{0.1}
+\renewcommand{\floatpagefraction}{0.75}
+\renewcommand{\dblfloatpagefraction}{0.75}
+\setcounter{dbltopnumber}{3}
 
 \title{\vspace{-1.2cm}\textbf{Which Bit Breaks an On-Board Sentinel-2 Classifier?\\
-Weight Bit-Flips in FP32, FP16 and INT8, and a One-Comparison Fix}}
+Weight Bit-Flips in FP32, FP16 and INT8,\\ and a One-Comparison Fix}}
 \author{Alexandra Cioiu\\
 \small Faculty of Mathematics and Computer Science, University of Bucharest\\
 \small ROSPIN Satellite Data Processing Masterclass, Scientific Research track}
@@ -148,7 +155,7 @@ again from the clean weights and gets its own random generator, seeded by (seed,
 experiment, format, grid point, trial), so any single trial can be replayed exactly.
 
 We ran three experiments:
-\begin{itemize}\itemsep0pt
+\begin{itemize}\itemsep0pt\raggedright
 \item \textbf{(A) Equal number of flips:} $k\in\{1,2,5,10,20,50,100,200\}$, 50 trials
 each.
 \item \textbf{(B) Equal bit-error rate:} seven BER values from $10^{-7}$ to $10^{-4}$,
@@ -270,6 +277,33 @@ formats; no INT8 bit causes a measurable drop.}
 \label{fig:bits}
 \end{figure*}
 
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\columnwidth]{figures/fig4_triage.png}
+\caption{Triage outcome in experiment A: share of \emph{keep} images (Highway,
+Industrial, Residential, River, SeaLake) wrongly sent to \emph{discard}.}
+\label{fig:triage}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/fig6_demo.png}
+\caption{Illustration on ten test patches (one per class). Top: clean FP32 model.
+Middle: the same model after a single flip of bit 30 in one weight (test accuracy drops
+from 94\% to 0\%; ``invalid'' marks NaN/Inf outputs). Bottom: the same flip with the
+range check (accuracy back to 94\%). Green: correct; red: wrong.}
+\label{fig:demo}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/fig5_mitigation.png}
+\caption{Range check at weight-load time, evaluated on the same fault patterns (paired,
+CPU). Solid: with the check (95\% CI); dotted: without. Left: accuracy. Right: share of
+keep images sent to discard.}
+\label{fig:mit}
+\end{figure*}
+
 \textbf{Which bit breaks the model (H3).} Nearly all of the damage comes from one bit
 (Fig.~\ref{fig:bits}).
 
@@ -307,37 +341,10 @@ images to discard in 82.0\% (FP32), 28.1\% (FP16) and 4.5\% (INT8) of cases. The
 model does that 2.9\% of the time. Here the ordering matches accuracy
 (Fig.~\ref{fig:triage}).
 
-\begin{figure}[t]
-\centering
-\includegraphics[width=0.85\columnwidth]{figures/fig4_triage.png}
-\caption{Triage outcome in experiment A: share of \emph{keep} images (Highway,
-Industrial, Residential, River, SeaLake) wrongly sent to \emph{discard}.}
-\label{fig:triage}
-\end{figure}
-
 The FP16 curve is not monotonic, though: its missed-keep rate is 38\% at $k=50$ and 28\%
 at $k=100$. Once a corrupted model collapses onto one class, what happens to keep images
 depends on whether that class happens to be a keep class. Accuracy alone will not tell you
 what the decisions look like.
-
-\begin{figure*}[t]
-\centering
-\includegraphics[width=0.85\textwidth]{figures/fig5_mitigation.png}
-\caption{Range check at weight-load time, evaluated on the same fault patterns (paired,
-CPU). Solid: with the check (95\% CI); dotted: without. Left: accuracy. Right: share of
-keep images sent to discard.}
-\label{fig:mit}
-\end{figure*}
-
-\begin{figure*}[t]
-\centering
-\includegraphics[width=0.95\textwidth]{figures/fig6_demo.png}
-\caption{Illustration on ten test patches (one per class). Top: clean FP32 model.
-Middle: the same model after a single flip of bit 30 in one weight (test accuracy drops
-from 94\% to 0\%; ``invalid'' marks NaN/Inf outputs). Bottom: the same flip with the
-range check (accuracy back to 94\%). Green: correct; red: wrong.}
-\label{fig:demo}
-\end{figure*}
 
 \textbf{Range check (H5).} If the damage comes from weights that suddenly become huge,
 checking them against the clean maximum should stop it. Fig.~\ref{fig:demo} shows one
